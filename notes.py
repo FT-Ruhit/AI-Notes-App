@@ -1,8 +1,6 @@
-"""Turn a lecture transcript into Markdown study notes with Anthropic."""
+"""Build Anthropic requests and read Markdown responses for the web studio."""
 import logging
 from xml.sax.saxutils import escape
-
-from anthropic import Anthropic
 
 from config import ANTHROPIC_MODEL
 
@@ -62,9 +60,3 @@ def read_notes(response) -> str:
     if response.stop_reason == "max_tokens":
         notes += TRUNCATION_NOTICE
     return notes
-
-
-def make_notes(transcript: str, context: str = "") -> str:
-    """Blocking helper for the CLI. The web server uses the async client instead."""
-    with Anthropic() as client:
-        return read_notes(client.messages.create(**build_note_request(transcript, context)))

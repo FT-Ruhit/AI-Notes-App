@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import os
 import struct
 import unittest
@@ -348,24 +349,88 @@ class NotesAPITests(unittest.TestCase):
 
 
 class CLITests(unittest.TestCase):
-    def test_cli_keeps_the_transcript_if_note_generation_fails(self):
-        with TemporaryDirectory() as tmp, chdir(tmp):
-            folder = Path("input")
-            folder.mkdir()
-            (folder / "lecture.WAV").write_bytes(wav_bytes())
-            (folder / "unreadable.mp3").write_text("not audio", encoding="utf-8")
-            self.assertEqual(cli.find_recordings(folder), [folder / "lecture.WAV"])
-            with (
-                patch("cli.Transcriber") as transcriber,
-                patch("cli.make_notes", side_effect=RuntimeError("offline")),
-                patch("builtins.input", side_effect=["0", "Physics"]),
-                redirect_stdout(io.StringIO()),
-            ):
-                transcriber.return_value.transcribe.return_value = "Charge"
-                with self.assertRaisesRegex(RuntimeError, "offline"):
-                    cli.main()
-            self.assertEqual(Path("output/lecture.txt").read_text(encoding="utf-8"), "Charge")
-            self.assertFalse(Path("output/lecture.md").exists())
+    def setUp(self):
+        self.enterContext(chdir(self.enterContext(TemporaryDirectory())))
+        self.enterContext(patch.dict("sys.modules", {"anthropic": None, "notes": None}))
+        self.enterContext(patch("builtins.input", side_effect=AssertionError("Unexpected prompt")))
+        self.recording = Path("Lecture 1.WAV")
+        self.recording.write_bytes(wav_bytes())
+        self.whisper = self.enterContext(patch("faster_whisper.WhisperModel"))
+        self.whisper.return_value.transcribe.return_value = ([SimpleNamespace(text="  আধান  ")], None)
+
+    def invoke(self, *args, status=0):
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(cli.main(list(args)), status)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["ok"], status == 0)
+        return result
+
+    def test_list_probes_audio_and_sorts_paths(self):
+        folder = Path("input")
+        folder.mkdir()
+        for name in ["z.mp3", "A", ".hidden.wav"]:
+            (folder / name).write_bytes(wav_bytes())
+        (folder / "unreadable.mp3").write_text("not audio", encoding="utf-8")
+        self.assertEqual(self.invoke("list")["recordings"],
+                         [str((folder / name).absolute()) for name in ["A", "z.mp3"]])
+        self.whisper.assert_not_called()
+
+    def test_transcribe_locally_without_key(self):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+            result = self.invoke("transcribe", str(self.recording), "--model", "tiny", "--language", "bn",
+                                 "--device", "cpu", "--output-dir", "other folder")
+        transcript = Path(result["transcript_path"])
+        self.assertEqual(transcript, Path("other folder/Lecture 1.txt").absolute())
+        self.assertEqual(transcript.read_text(encoding="utf-8"), "আধান")
+        self.whisper.assert_called_once_with("tiny", device="cpu", compute_type="int8")
+        self.assertEqual(self.whisper.return_value.transcribe.call_args.kwargs["language"], "bn")
+        self.assertNotIn("notes_path", result)
+        self.assertFalse(transcript.with_suffix(".md").exists())
+
+    def test_transcribe_protects_existing_files_and_only_replaces_transcript(self):
+        Path("output").mkdir()
+        transcript = Path("output/Lecture 1.txt")
+        transcript.write_text("Old transcript", encoding="utf-8")
+        notes = transcript.with_suffix(".md")
+        notes.write_text("Agent notes", encoding="utf-8")
+        args = ("transcribe", str(self.recording))
+        self.assertEqual(self.invoke(*args, status=1)["error"]["code"], "output_exists")
+        self.whisper.assert_not_called()
+        self.invoke(*args, "--force")
+        self.assertEqual(transcript.read_text(encoding="utf-8"), "আধান")
+        self.assertEqual(notes.read_text(encoding="utf-8"), "Agent notes")
+
+    def test_note_generation_commands_are_unavailable(self):
+        for args in [("notes", "lecture.txt"), ("generate", str(self.recording)),
+                     ("transcribe", str(self.recording), "--context", "Physics")]:
+            with self.subTest(args=args):
+                self.assertEqual(self.invoke(*args, status=2)["error"]["code"], "usage")
+        self.whisper.assert_not_called()
+        self.assertFalse(Path("output").exists())
+
+    def test_invalid_arguments_and_audio_return_json(self):
+        self.assertEqual(self.invoke(status=2)["error"]["code"], "usage")
+        self.assertEqual(self.invoke("transcribe", "absent", status=1)["error"]["code"], "invalid_input")
+        self.recording.write_bytes(b"not audio")
+        self.assertEqual(self.invoke("transcribe", str(self.recording), status=1)["error"]["code"], "invalid_audio")
+        self.whisper.assert_not_called()
+
+    def test_no_speech_does_not_replace_existing_transcript(self):
+        Path("output").mkdir()
+        transcript = Path("output/Lecture 1.txt")
+        transcript.write_text("Original", encoding="utf-8")
+        self.whisper.return_value.transcribe.return_value = ([], None)
+        result = self.invoke("transcribe", str(self.recording), "--force", status=1)
+        self.assertEqual(result["error"]["code"], "no_speech")
+        self.assertEqual(transcript.read_text(encoding="utf-8"), "Original")
+
+    def test_force_never_overwrites_source(self):
+        source = Path("lecture.txt")
+        source.write_bytes(wav_bytes())
+        result = self.invoke("transcribe", str(source), "--output-dir", ".", "--force", status=1)
+        self.assertEqual(result["error"]["code"], "invalid_output")
+        self.assertEqual(source.read_bytes(), wav_bytes())
+        self.whisper.assert_not_called()
 
 
 class ConfigTests(unittest.TestCase):

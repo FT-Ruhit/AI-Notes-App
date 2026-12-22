@@ -1,11 +1,7 @@
+-r requirements-cli.txt
 anthropic==2.8.0
 anyio==4.16.0
-av==19.0.2
-ctranslate2==4.8.5
 fastapi==0.163.1
-faster-whisper==1.2.1
-numpy==2.5.4
-python-dotenv==1.2.4
 python-multipart==0.0.33
 starlette==1.10.0
 uvicorn==0.54.0

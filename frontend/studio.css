@@ -287,6 +287,18 @@ label,.labelrow {
   cursor: pointer;
 }
 
+/* While a recording is processing. A disabled input can swallow drag events,
+   so let them pass through to the page's drop handlers. */
+fieldset:disabled .drop {
+  opacity: .6;
+  background: none;
+  cursor: default;
+}
+
+fieldset:disabled .drop input {
+  pointer-events: none;
+}
+
 .upload-icon {
   width: 36px;
   height: 36px;

@@ -78,13 +78,48 @@ function showFile() {
     : 'or drag and drop your audio file';
 }
 
-function onDrop(event) {
-  event.preventDefault();
+// Recordings can be dropped anywhere on the page. These handlers sit on the window so
+// that a drop outside the box, or onto the hidden file input, never makes the browser
+// open the file and leave the studio.
+let dragDepth = 0;  // dragenter/dragleave fire for every child element; count them.
+
+const carriesFiles = event => Array.from(event.dataTransfer?.types || []).includes('Files');
+const acceptingFiles = () => !el('fields').disabled;
+
+function endDrag() {
+  dragDepth = 0;
   el('drop').classList.remove('drag');
-  if (!el('fields').disabled && event.dataTransfer.files.length === 1) {
-    el('file').files = event.dataTransfer.files;
-    showFile();
+}
+
+function onDragEnter(event) {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  dragDepth++;
+  el('drop').classList.toggle('drag', acceptingFiles());
+}
+
+function onDragOver(event) {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();  // Required for the drop event to fire.
+  event.dataTransfer.dropEffect = acceptingFiles() ? 'copy' : 'none';
+}
+
+function onDragLeave(event) {
+  if (carriesFiles(event) && --dragDepth <= 0) endDrag();
+}
+
+function onDrop(event) {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  endDrag();
+  if (!acceptingFiles()) return;
+  const files = event.dataTransfer.files;
+  if (files.length !== 1) {
+    el('fileInfo').textContent = 'Drop one recording at a time.';
+    return;
   }
+  el('file').files = files;
+  showFile();
 }
 
 // ---- Work panel ---------------------------------------------------------------------
@@ -115,7 +150,7 @@ function showWork(name) {
 // The job is over without notes (failed, stopped or lost). Let the user try again.
 function endWork(message, error = true) {
   clearTimeout(timer);
-  el('fields').disabled = false;
+  el('fields').disabled = false;  // Accept a new recording.
   for (const id of ['meter', 'wait', 'retry', 'stop']) el(id).hidden = true;
   status(message, error);
 }
@@ -142,6 +177,7 @@ async function showNotes(url, current) {
   el('result').hidden = false;
   el('wait').hidden = true;
   el('live').open = false;
+  el('fields').disabled = false;  // The job is done; accept the next recording.
 }
 
 // ---- Polling ------------------------------------------------------------------------
@@ -294,9 +330,10 @@ function startOver() {
 el('model').onchange = explainModel;
 el('modelRetry').onclick = loadModels;
 el('file').onchange = showFile;
-el('drop').ondragover = event => { event.preventDefault(); if (!el('fields').disabled) el('drop').classList.add('drag'); };
-el('drop').ondragleave = () => el('drop').classList.remove('drag');
-el('drop').ondrop = onDrop;
+window.addEventListener('dragenter', onDragEnter);
+window.addEventListener('dragover', onDragOver);
+window.addEventListener('dragleave', onDragLeave);
+window.addEventListener('drop', onDrop);
 el('upload').onsubmit = upload;
 el('retry').onclick = resume;
 el('stop').onclick = stopJob;
